@@ -3,7 +3,7 @@
 
 import React, { useRef, useEffect } from 'react';
 import { AlertCircle, FileText, Trash2 } from 'lucide-react';
-import { useProcessingOptions, useTextFlowStore, useInputText, useProcessingStatus } from '../hooks/useTextFlowStore';
+import { useInputText, useIsProcessing, useProcessingError, useProcessingOptions, useSetInputText, useClearText } from '../hooks/useTextFlowStore';
 import { validateInput } from '../utils/textProcessor';
 
 interface TextInputProps {
@@ -17,8 +17,10 @@ export const TextInput: React.FC<TextInputProps> = ({
 }) => {
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const inputText = useInputText();
-  const isProcessing = useProcessingStatus();
-  const { setInputText, clearText, processingError } = useTextFlowStore();
+  const isProcessing = useIsProcessing();
+  const processingError = useProcessingError();
+  const setInputText = useSetInputText();
+  const clearText = useClearText();
   
   const validation = validateInput(inputText);
   const characterCount = inputText.length;
@@ -96,29 +98,32 @@ export const TextInput: React.FC<TextInputProps> = ({
   };
 
   return (
-    <div className={`flex flex-col h-full ${className}`}>
+    <div className={`flex flex-col h-full ${className}`} role="region" aria-labelledby="input-heading">
       {/* Header */}
-      <div className="flex items-center justify-between mb-4">
+      <div className="flex items-center justify-between mb-4 animate-slideIn">
         <div className="flex items-center gap-2">
-          <FileText className="w-5 h-5 text-blue-600" />
-          <h2 className="text-lg font-semibold text-gray-900">Input Text</h2>
+          <FileText className="w-5 h-5 text-blue-600 animate-float" />
+          <h2 id="input-heading" className="font-heading mobile-heading bg-gradient-to-r from-blue-600 to-purple-600 bg-clip-text text-transparent">Input Text</h2>
         </div>
         
         {inputText && (
           <button
             onClick={handleClear}
-            className="flex items-center gap-1 px-3 py-1.5 text-sm text-gray-600 hover:text-red-600 hover:bg-red-50 rounded-lg transition-colors"
+            className="flex items-center mobile-gap px-3 py-1.5 mobile-text text-gray-600 hover:text-red-600 hover:bg-red-50 rounded-lg transition-colors button-bounce ripple-effect touch-target mobile-no-zoom"
+            aria-label="Clear all text"
             title="Clear text"
           >
-            <Trash2 className="w-4 h-4" />
+            <Trash2 className="w-4 h-4 animate-wiggle" aria-hidden="true" />
             Clear
           </button>
         )}
       </div>
 
       {/* Text Area */}
-      <div className="flex-1 relative">
+      <div className="flex-1 relative group">
+        <label htmlFor="text-input" className="sr-only">Enter your text to format</label>
         <textarea
+          id="text-input"
           ref={textareaRef}
           value={inputText}
           onChange={handleTextChange}
@@ -126,20 +131,22 @@ export const TextInput: React.FC<TextInputProps> = ({
           onPaste={handlePaste}
           placeholder={placeholder}
           className={`
-            w-full h-full min-h-[200px] p-4 border-2 rounded-xl resize-none
-            font-mono text-sm leading-relaxed
-            focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-transparent
-            transition-colors duration-200
+            w-full h-full min-h-[200px] mobile-card border-2 rounded-2xl resize-none
+            font-body mobile-text leading-relaxed touch-input mobile-no-zoom
+            focus:outline-none focus:ring-4 focus:ring-blue-500/20 focus:border-blue-500
+            backdrop-blur-sm bg-white/80 hover:bg-white/90
+            placeholder:text-gray-400 placeholder:italic input-glow mobile-scroll
+            transition-all duration-300
             ${isOverLimit 
-              ? 'border-red-300 bg-red-50 text-red-900' 
+              ? 'border-red-400 bg-red-50/80 focus:ring-red-500/20 focus:border-red-500 animate-shake' 
               : isNearLimit 
-                ? 'border-yellow-300 bg-yellow-50' 
-                : 'border-gray-300 bg-white hover:border-gray-400'
+                ? 'border-yellow-400 bg-yellow-50/80 focus:ring-yellow-500/20 focus:border-yellow-500 animate-pulse' 
+                : 'border-gray-200 hover:border-gray-300 focus:border-blue-500'
             }
-            ${processingError ? 'border-red-300 bg-red-50' : ''}
+            ${processingError ? 'border-red-400 bg-red-50/80 animate-shake' : ''}
           `}
           aria-label="Input text to beautify"
-          aria-describedby="character-count validation-message"
+          aria-describedby="character-count validation-message text-input-help"
           spellCheck={false}
         />
         
@@ -147,16 +154,21 @@ export const TextInput: React.FC<TextInputProps> = ({
         <div 
           id="character-count"
           className={`
-            absolute bottom-3 right-3 px-2 py-1 rounded text-xs font-medium
+            absolute bottom-4 right-4 px-3 py-2 rounded-xl font-caption mobile-text transition-all duration-300
             ${isOverLimit 
-              ? 'bg-red-100 text-red-700 border border-red-200' 
+              ? 'bg-red-100 text-red-700 border border-red-200 animate-gentle-glow' 
               : isNearLimit 
-                ? 'bg-yellow-100 text-yellow-700 border border-yellow-200'
+                ? 'bg-yellow-100 text-yellow-700 border border-yellow-200 animate-pulse'
                 : 'bg-gray-100 text-gray-600 border border-gray-200'
             }
           `}
+          role="status"
+          aria-live="polite"
+          aria-label={`Character count: ${characterCount} of ${maxCharacters}`}
         >
-          {characterCount.toLocaleString()} / {maxCharacters.toLocaleString()}
+          <span className="tabular-nums">{characterCount.toLocaleString()}</span>
+          <span className="text-gray-400 mx-1">/</span>
+          <span className="text-gray-400">{maxCharacters.toLocaleString()}</span>
         </div>
       </div>
 
@@ -164,12 +176,12 @@ export const TextInput: React.FC<TextInputProps> = ({
       {(processingError || !validation.isValid) && (
         <div 
           id="validation-message"
-          className="mt-3 p-3 bg-red-50 border border-red-200 rounded-lg"
+          className="mt-3 mobile-card bg-red-50 border border-red-200 rounded-xl animate-slideIn"
           role="alert"
         >
-          <div className="flex items-start gap-2">
-            <AlertCircle className="w-4 h-4 text-red-500 mt-0.5 flex-shrink-0" />
-            <div className="text-sm text-red-700">
+          <div className="flex items-start mobile-gap">
+            <AlertCircle className="w-4 h-4 text-red-500 mt-0.5 flex-shrink-0 animate-pulse" />
+            <div className="font-body mobile-text text-red-700">
               {processingError || validation.error}
             </div>
           </div>
@@ -178,8 +190,8 @@ export const TextInput: React.FC<TextInputProps> = ({
 
       {/* Input Tips */}
       {!inputText && (
-        <div className="mt-3 p-3 bg-blue-50 border border-blue-200 rounded-lg">
-          <div className="text-sm text-blue-700">
+        <div className="mt-3 mobile-card bg-blue-50 border border-blue-200 rounded-lg">
+          <div className="mobile-text text-blue-700">
             <strong>Tips:</strong>
             <ul className="mt-1 ml-4 list-disc space-y-1">
               <li>Paste unformatted text to automatically detect paragraphs</li>
@@ -189,6 +201,11 @@ export const TextInput: React.FC<TextInputProps> = ({
           </div>
         </div>
       )}
+      
+      {/* Hidden help text for screen readers */}
+      <div id="text-input-help" className="sr-only">
+        Enter or paste your text in this area. The text will be automatically formatted when you use the preview panel. Use the clear button to remove all text.
+      </div>
     </div>
   );
 };

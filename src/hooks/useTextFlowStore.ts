@@ -1,5 +1,6 @@
 // TextFlow - Zustand Store for Application State Management
 // Manages text processing state, preferences, and UI state
+// Optimized with debouncing and memoization
 
 import { useCallback } from 'react';
 import { create } from 'zustand';
@@ -7,6 +8,14 @@ import { persist } from 'zustand/middleware';
 import { shallow } from 'zustand/shallow';
 import { TextProcessingOptions, ProcessingResult, formatText, validateInput, DEFAULT_OPTIONS } from '../utils/textProcessor';
 import { getPreferences, saveDefaultOptions, addToRecentTexts, getRecentTexts } from '../utils/localStorage';
+
+// Debounce utility for performance optimization
+let processingTimeoutId: NodeJS.Timeout | null = null;
+let optionsTimeoutId: NodeJS.Timeout | null = null;
+
+// Memoization cache for statistics calculation
+const statsCache = new Map<string, any>();
+const MAX_STATS_CACHE_SIZE = 50;
 
 interface TextFlowState {
   // Text content
@@ -72,17 +81,29 @@ export const useTextFlowStore = create<TextFlowState>((set, get) => ({
   setInputText: (text: string) => {
     set({ inputText: text, processingError: null });
     
+    // Clear existing timeout
+    if (processingTimeoutId) {
+      clearTimeout(processingTimeoutId);
+    }
+    
     // Auto-process if text is not empty
     if (text.trim()) {
-      // Debounce processing
-      const timeoutId = setTimeout(() => {
+      // Debounce processing with optimized delay
+      processingTimeoutId = setTimeout(() => {
         get().processText();
       }, 300);
-      
-      // Store timeout ID for potential cleanup
-      (window as any).textFlowProcessingTimeout = timeoutId;
     } else {
-      set({ formattedText: '', processingResult: null });
+      set({ 
+        formattedText: '', 
+        processingResult: null,
+        statistics: {
+          characterCount: 0,
+          wordCount: 0,
+          sentenceCount: 0,
+          paragraphCount: 0,
+          processingTime: 0,
+        }
+      });
     }
   },
 
@@ -92,19 +113,26 @@ export const useTextFlowStore = create<TextFlowState>((set, get) => ({
     
     set({ options: updatedOptions });
     
-    // Re-process if there's input text
+    // Clear existing timeout
+    if (optionsTimeoutId) {
+      clearTimeout(optionsTimeoutId);
+    }
+    
+    // Re-process if there's input text with debouncing
     const { inputText } = get();
     if (inputText.trim()) {
-      setTimeout(() => get().processText(), 100);
+      optionsTimeoutId = setTimeout(() => get().processText(), 150);
     }
   },
 
   processText: () => {
-    const { inputText, options } = get();
+    const state = get();
+    const { inputText, options } = state;
     
     // Clear any pending processing
-    if ((window as any).textFlowProcessingTimeout) {
-      clearTimeout((window as any).textFlowProcessingTimeout);
+    if (processingTimeoutId) {
+      clearTimeout(processingTimeoutId);
+      processingTimeoutId = null;
     }
     
     if (!inputText.trim()) {
@@ -112,8 +140,20 @@ export const useTextFlowStore = create<TextFlowState>((set, get) => ({
         formattedText: '', 
         processingResult: null, 
         processingError: null,
-        isProcessing: false 
+        isProcessing: false,
+        statistics: {
+          characterCount: 0,
+          wordCount: 0,
+          sentenceCount: 0,
+          paragraphCount: 0,
+          processingTime: 0,
+        }
       });
+      return;
+    }
+    
+    // Prevent processing if already processing the same text
+    if (state.isProcessing && state.inputText === inputText) {
       return;
     }
     
@@ -127,34 +167,56 @@ export const useTextFlowStore = create<TextFlowState>((set, get) => ({
       return;
     }
     
-    set({ isProcessing: true, processingError: null });
+    // Check cache for statistics to avoid recalculation
+    const cacheKey = `${inputText.length}_${inputText.slice(0, 100)}`;
+    let statistics = statsCache.get(cacheKey);
     
-    // Use setTimeout to allow UI to update
-    setTimeout(() => {
-      try {
-        const result = formatText(inputText, options);
-      
-      // Calculate statistics
-      const statistics = {
+    if (!statistics) {
+      statistics = {
         characterCount: inputText.length,
         wordCount: inputText.trim() ? inputText.trim().split(/\s+/).length : 0,
-        sentenceCount: result.sentenceCount || 0,
-        paragraphCount: result.paragraphCount || 0,
-        processingTime: result.processingTime || 0,
       };
       
-      set({
-        formattedText: result.formattedText,
-        processingResult: result,
-        statistics,
-        isProcessing: false,
-        processingError: null,
-      });
+      // Manage cache size
+      if (statsCache.size >= MAX_STATS_CACHE_SIZE) {
+        const firstKey = statsCache.keys().next().value;
+        statsCache.delete(firstKey);
+      }
+      
+      statsCache.set(cacheKey, statistics);
+    }
+    
+    set({ isProcessing: true, processingError: null });
+    
+    // Use requestAnimationFrame for better performance
+    requestAnimationFrame(() => {
+      try {
+        const result = formatText(inputText, options);
+        const currentState = get();
+      
+        // Merge cached statistics with processing results
+        const finalStatistics = {
+          characterCount: statistics.characterCount,
+          wordCount: statistics.wordCount,
+          sentenceCount: result.sentenceCount || 0,
+          paragraphCount: result.paragraphCount || 0,
+          processingTime: result.processingTime || 0,
+        };
+      
+        set({
+          formattedText: result.formattedText,
+          processingResult: result,
+          statistics: finalStatistics,
+          isProcessing: false,
+          processingError: null,
+        });
         
-        // Add to recent texts if processing was successful
+        // Add to recent texts if processing was successful (debounced)
         if (result.formattedText && inputText.length <= 500) {
-          addToRecentTexts(inputText);
-          get().loadRecentTexts();
+          setTimeout(() => {
+            addToRecentTexts(inputText);
+            get().loadRecentTexts();
+          }, 100);
         }
       } catch (error) {
         set({ 
@@ -162,7 +224,7 @@ export const useTextFlowStore = create<TextFlowState>((set, get) => ({
           isProcessing: false 
         });
       }
-    }, 50);
+    });
   },
 
   clearText: () => {
@@ -264,17 +326,59 @@ export const useTextFlowStore = create<TextFlowState>((set, get) => ({
   },
 }));
 
-// Selector hooks for better performance
+// Optimized selector hooks for better performance with memoization
 export const useInputText = () => useTextFlowStore((state) => state.inputText);
 export const useFormattedText = () => useTextFlowStore((state) => state.formattedText);
-export const useProcessingStatus = () => useTextFlowStore((state) => state.isProcessing);
+export const useIsProcessing = () => useTextFlowStore((state) => state.isProcessing);
+export const useProcessingError = () => useTextFlowStore((state) => state.processingError);
 export const useProcessingOptions = () => useTextFlowStore((state) => state.options);
 export const useActiveTab = () => useTextFlowStore((state) => state.activeTab);
 export const useShowOptions = () => useTextFlowStore((state) => state.showOptions);
-export const useSetActiveTab = () => useTextFlowStore((state) => state.setActiveTab);
-export const useToggleOptions = () => useTextFlowStore((state) => state.toggleOptions);
 export const useRecentTexts = () => useTextFlowStore((state) => state.recentTexts);
 export const useStatistics = () => useTextFlowStore((state) => state.statistics);
+
+// Legacy exports for backward compatibility
+export const useSetActiveTab = () => useTextFlowStore((state) => state.setActiveTab);
+export const useToggleOptions = () => useTextFlowStore((state) => state.toggleOptions);
+
+// Individual action hooks (stable references)
+export const useSetInputText = () => useTextFlowStore((state) => state.setInputText);
+export const useProcessText = () => useTextFlowStore((state) => state.processText);
+export const useClearText = () => useTextFlowStore((state) => state.clearText);
+export const useCopyToClipboard = () => useTextFlowStore((state) => state.copyToClipboard);
+export const useDownloadAsFile = () => useTextFlowStore((state) => state.downloadAsFile);
+
+export const useOptionsActions = () => useTextFlowStore(
+  (state) => ({
+    setOptions: state.setOptions,
+    saveCurrentOptions: state.saveCurrentOptions,
+    loadPreferences: state.loadPreferences,
+  })
+);
+
+export const useUIActions = () => useTextFlowStore(
+  (state) => ({
+    setActiveTab: state.setActiveTab,
+    toggleOptions: state.toggleOptions,
+    loadRecentTexts: state.loadRecentTexts,
+  })
+);
+
+// Combined selectors for components that need multiple values
+export const useTextContent = () => useTextFlowStore(
+  (state) => ({
+    inputText: state.inputText,
+    formattedText: state.formattedText,
+    processingResult: state.processingResult,
+  })
+);
+
+export const useUIState = () => useTextFlowStore(
+  (state) => ({
+    activeTab: state.activeTab,
+    showOptions: state.showOptions,
+  })
+);
 
 // Initialize store with saved preferences
 if (typeof window !== 'undefined') {

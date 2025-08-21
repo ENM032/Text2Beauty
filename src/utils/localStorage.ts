@@ -1,5 +1,6 @@
-// TextFlow - Local Storage Management
-// Handles user preferences and recent texts storage
+// TextFlow - Local Storage Utilities
+// Handles persistent storage of user preferences and recent texts
+// Optimized with caching and batch operations
 
 import { TextProcessingOptions, DEFAULT_OPTIONS } from './textProcessor';
 
@@ -10,13 +11,106 @@ export interface UserPreferences {
   lastUsed: number;
 }
 
+// Storage keys
 const STORAGE_KEYS = {
   PREFERENCES: 'textflow_preferences',
   RECENT_TEXTS: 'textflow_recent_texts',
+  DEFAULT_OPTIONS: 'textflow_default_options',
 } as const;
 
-const MAX_RECENT_TEXTS = 5;
-const MAX_TEXT_LENGTH_FOR_STORAGE = 500; // Store only shorter texts
+// Configuration
+const MAX_RECENT_TEXTS = 10;
+const MAX_TEXT_LENGTH_FOR_STORAGE = 1000;
+
+// In-memory cache for frequently accessed data
+const cache = new Map<string, { data: any; timestamp: number }>();
+const CACHE_DURATION = 5 * 60 * 1000; // 5 minutes
+const MAX_CACHE_SIZE = 20;
+
+// Batch operations queue
+let batchQueue: Array<{ key: string; value: any }> = [];
+let batchTimeoutId: NodeJS.Timeout | null = null;
+const BATCH_DELAY = 500; // 500ms
+
+/**
+ * Safely saves data to localStorage with error handling and caching
+ */
+function saveToStorage(key: string, data: any): boolean {
+  try {
+    const serialized = JSON.stringify(data);
+    localStorage.setItem(key, serialized);
+    
+    // Update cache
+    updateCache(key, data);
+    
+    return true;
+  } catch (error) {
+    console.warn(`Failed to save to localStorage (${key}):`, error);
+    return false;
+  }
+}
+
+/**
+ * Updates the in-memory cache with size management
+ */
+function updateCache(key: string, data: any): void {
+  // Manage cache size
+  if (cache.size >= MAX_CACHE_SIZE) {
+    const oldestKey = cache.keys().next().value;
+    cache.delete(oldestKey);
+  }
+  
+  cache.set(key, {
+    data: data,
+    timestamp: Date.now()
+  });
+}
+
+/**
+ * Gets data from cache if valid, otherwise from localStorage
+ */
+function getCachedData(key: string): any | null {
+  const cached = cache.get(key);
+  
+  if (cached && (Date.now() - cached.timestamp) < CACHE_DURATION) {
+    return cached.data;
+  }
+  
+  // Remove expired cache entry
+  if (cached) {
+    cache.delete(key);
+  }
+  
+  return null;
+}
+
+/**
+ * Safely loads data from localStorage with error handling and caching
+ */
+function loadFromStorage<T>(key: string, defaultValue: T): T {
+  // Check cache first
+  const cachedData = getCachedData(key);
+  if (cachedData !== null) {
+    return cachedData;
+  }
+  
+  try {
+    const stored = localStorage.getItem(key);
+    if (stored === null) {
+      return defaultValue;
+    }
+    
+    const parsed = JSON.parse(stored) as T;
+    
+    // Update cache
+    updateCache(key, parsed);
+    
+    return parsed;
+  } catch (error) {
+    console.warn(`Failed to load from localStorage (${key}):`, error);
+    return defaultValue;
+  }
+}
 
 /**
  * Saves user preferences to localStorage
@@ -90,23 +184,52 @@ export function updatePreferences(updates: Partial<UserPreferences>): void {
 }
 
 /**
- * Adds a text to recent texts list
+ * Adds a text to recent texts list with batching
  */
 export function addToRecentTexts(text: string): void {
   if (!text || text.length > MAX_TEXT_LENGTH_FOR_STORAGE) {
-    return; // Don't store very long texts
+    return;
   }
   
-  const prefs = getPreferences();
-  const recentTexts = prefs.recentTexts || [];
+  // Add to batch queue instead of immediate save
+  batchQueue.push({ key: 'recent_text', value: text });
   
-  // Remove if already exists
-  const filtered = recentTexts.filter(t => t !== text);
+  // Clear existing timeout
+  if (batchTimeoutId) {
+    clearTimeout(batchTimeoutId);
+  }
   
-  // Add to beginning
-  const updated = [text, ...filtered].slice(0, MAX_RECENT_TEXTS);
+  // Process batch after delay
+  batchTimeoutId = setTimeout(() => {
+    processBatchQueue();
+  }, BATCH_DELAY);
+}
+
+/**
+ * Processes the batch queue for recent texts
+ */
+function processBatchQueue(): void {
+  if (batchQueue.length === 0) return;
   
-  updatePreferences({ recentTexts: updated });
+  const recentTexts = getRecentTexts();
+  let updated = [...recentTexts];
+  
+  // Process all queued texts
+  batchQueue.forEach(({ value: text }) => {
+    // Remove if already exists
+    updated = updated.filter(t => t !== text);
+    // Add to beginning
+    updated.unshift(text);
+  });
+  
+  // Limit to max size
+  updated = updated.slice(0, MAX_RECENT_TEXTS);
+  
+  saveToStorage(STORAGE_KEYS.RECENT_TEXTS, updated);
+  
+  // Clear queue
+  batchQueue = [];
+  batchTimeoutId = null;
 }
 
 /**

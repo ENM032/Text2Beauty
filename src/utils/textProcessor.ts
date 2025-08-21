@@ -23,10 +23,47 @@ export const DEFAULT_OPTIONS: TextProcessingOptions = {
   minSentenceLength: 10,
 };
 
+// Cache for expensive regex operations
+const regexCache = new Map<string, RegExp>();
+const abbreviationCache = new Map<string, string>();
+
+// Memoization cache for processed results
+const processCache = new Map<string, ProcessingResult>();
+const MAX_CACHE_SIZE = 50;
+
+// Pre-compiled regex patterns for better performance
+const PATTERNS = {
+  NORMALIZE_BREAKS: /\r\n/g,
+  CARRIAGE_RETURN: /\r/g,
+  EXCESSIVE_WHITESPACE: /[ \t]+/g,
+  EXCESSIVE_BREAKS: /\n{3,}/g,
+  MULTIPLE_DOTS: /[.]{2,}/g,
+  MULTIPLE_EXCLAMATION: /[!]{2,}/g,
+  MULTIPLE_QUESTION: /[?]{2,}/g,
+  SPACE_BEFORE_PUNCT: /\s+([.!?])/g,
+  PUNCT_NO_SPACE: /([.!?])([A-Za-z])/g,
+  SPACE_BEFORE_COMMA: /\s+,/g,
+  COMMA_NO_SPACE: /,([A-Za-z])/g,
+  MULTIPLE_SPACES: /\s{2,}/g,
+  SENTENCE_END: /[.!?]$/,
+  SCRIPT_TAG: /<script[^>]*>.*?<\/script>/gi,
+  CAPITALIZE_AFTER_PUNCT: /([.!?]\s+)([a-z])/g
+} as const;
+
 /**
  * Main text processing function that transforms unformatted text into structured paragraphs
+ * Includes memoization for improved performance on repeated inputs
  */
 export function formatText(input: string, options: TextProcessingOptions = DEFAULT_OPTIONS): ProcessingResult {
+  // Create cache key from input and options
+  const cacheKey = `${input.slice(0, 100)}:${JSON.stringify(options)}`;
+  
+  // Check cache first
+  if (processCache.has(cacheKey)) {
+    const cached = processCache.get(cacheKey)!;
+    return { ...cached }; // Return copy to prevent mutation
+  }
+  
   const startTime = performance.now();
   
   if (!input || input.trim().length === 0) {
@@ -40,7 +77,7 @@ export function formatText(input: string, options: TextProcessingOptions = DEFAU
   }
 
   // Step 1: Sanitize input
-  let text = sanitizeInput(input);
+  const text = sanitizeInput(input);
   
   // Step 2: Detect and split sentences
   const sentences = detectSentences(text, options.minSentenceLength);
@@ -48,10 +85,8 @@ export function formatText(input: string, options: TextProcessingOptions = DEFAU
   // Step 3: Group sentences into paragraphs
   const paragraphs = groupIntoParagraphs(sentences);
   
-  // Step 4: Apply formatting options
-  const formattedParagraphs = paragraphs.map(paragraph => 
-    formatParagraph(paragraph, options)
-  );
+  // Step 4: Apply formatting options (optimized with batch processing)
+  const formattedParagraphs = formatParagraphsBatch(paragraphs, options);
   
   // Step 5: Join paragraphs with appropriate spacing
   const spacing = options.paragraphSpacing === 'double' ? '\n\n' : '\n';
@@ -59,27 +94,37 @@ export function formatText(input: string, options: TextProcessingOptions = DEFAU
   
   const endTime = performance.now();
   
-  return {
+  const result: ProcessingResult = {
     formattedText,
     processingTime: Math.round(endTime - startTime),
     paragraphCount: formattedParagraphs.length,
     characterCount: formattedText.length,
     sentenceCount: sentences.length,
   };
+  
+  // Cache result (with size limit)
+  if (processCache.size >= MAX_CACHE_SIZE) {
+    const firstKey = processCache.keys().next().value;
+    processCache.delete(firstKey);
+  }
+  processCache.set(cacheKey, { ...result });
+  
+  return result;
 }
 
 /**
  * Sanitizes input text by removing excessive whitespace and normalizing line breaks
+ * Optimized with pre-compiled regex patterns
  */
 function sanitizeInput(text: string): string {
   return text
     // Normalize line breaks
-    .replace(/\r\n/g, '\n')
-    .replace(/\r/g, '\n')
+    .replace(PATTERNS.NORMALIZE_BREAKS, '\n')
+    .replace(PATTERNS.CARRIAGE_RETURN, '\n')
     // Remove excessive whitespace but preserve intentional spacing
-    .replace(/[ \t]+/g, ' ')
+    .replace(PATTERNS.EXCESSIVE_WHITESPACE, ' ')
     // Remove excessive line breaks (more than 2 consecutive)
-    .replace(/\n{3,}/g, '\n\n')
+    .replace(PATTERNS.EXCESSIVE_BREAKS, '\n\n')
     // Trim leading and trailing whitespace
     .trim();
 }
@@ -200,6 +245,13 @@ function shouldStartNewParagraph(
 }
 
 /**
+ * Formats multiple paragraphs in batch for better performance
+ */
+function formatParagraphsBatch(paragraphs: string[][], options: TextProcessingOptions): string[] {
+  return paragraphs.map(paragraph => formatParagraph(paragraph, options));
+}
+
+/**
  * Formats a paragraph by applying capitalization and punctuation rules
  */
 function formatParagraph(sentences: string[], options: TextProcessingOptions): string {
@@ -222,6 +274,7 @@ function formatParagraph(sentences: string[], options: TextProcessingOptions): s
 
 /**
  * Ensures proper sentence capitalization
+ * Optimized with pre-compiled regex patterns
  */
 function capitalizeSentence(sentence: string): string {
   if (!sentence) return sentence;
@@ -230,7 +283,7 @@ function capitalizeSentence(sentence: string): string {
   let result = sentence.charAt(0).toUpperCase() + sentence.slice(1);
   
   // Capitalize after sentence-ending punctuation followed by space
-  result = result.replace(/([.!?]\s+)([a-z])/g, (match, punct, letter) => {
+  result = result.replace(PATTERNS.CAPITALIZE_AFTER_PUNCT, (match, punct, letter) => {
     return punct + letter.toUpperCase();
   });
   
@@ -239,21 +292,22 @@ function capitalizeSentence(sentence: string): string {
 
 /**
  * Cleans up punctuation inconsistencies
+ * Optimized with pre-compiled regex patterns
  */
 function cleanPunctuation(sentence: string): string {
   return sentence
     // Remove multiple consecutive punctuation marks
-    .replace(/[.]{2,}/g, '...')
-    .replace(/[!]{2,}/g, '!')
-    .replace(/[?]{2,}/g, '?')
+    .replace(PATTERNS.MULTIPLE_DOTS, '...')
+    .replace(PATTERNS.MULTIPLE_EXCLAMATION, '!')
+    .replace(PATTERNS.MULTIPLE_QUESTION, '?')
     // Fix spacing around punctuation
-    .replace(/\s+([.!?])/g, '$1')
-    .replace(/([.!?])([A-Za-z])/g, '$1 $2')
+    .replace(PATTERNS.SPACE_BEFORE_PUNCT, '$1')
+    .replace(PATTERNS.PUNCT_NO_SPACE, '$1 $2')
     // Remove spaces before commas and add after if missing
-    .replace(/\s+,/g, ',')
-    .replace(/,([A-Za-z])/g, ', $1')
+    .replace(PATTERNS.SPACE_BEFORE_COMMA, ',')
+    .replace(PATTERNS.COMMA_NO_SPACE, ', $1')
     // Clean up multiple spaces
-    .replace(/\s{2,}/g, ' ')
+    .replace(PATTERNS.MULTIPLE_SPACES, ' ')
     .trim();
 }
 
